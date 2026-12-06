@@ -1,0 +1,109 @@
+<!DOCTYPE html>
+<html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Simulador de memoria virtual y thrashing</title>
+<style>
+:root{--bg:#0f1420;--card:#171e2e;--line:#2a344a;--tx:#e8edf7;--mu:#98a4bd;--ac:#4ea1ff;--bad:#ff6b6b;--ok:#4fd1a5;--warn:#ffb454}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--tx);font:14px/1.5 system-ui,sans-serif}
+header,main{max-width:1100px;margin:auto;padding:16px}h1{font-size:22px;margin:0}h3{margin:0 0 8px;font-size:15px}
+.mu{color:var(--mu)}nav{display:flex;flex-wrap:wrap;gap:6px;margin-top:12px}
+button,select,input{background:var(--card);color:var(--tx);border:1px solid var(--line);border-radius:6px;padding:7px 10px;font:inherit}
+button{cursor:pointer}button.on,button.go{background:var(--ac);border-color:var(--ac);color:#06101f;font-weight:600}
+section{display:none}section.on{display:block}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px;margin-bottom:14px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px}
+label{display:flex;flex-direction:column;gap:4px;font-size:12px;color:var(--mu)}
+.kpi b{display:block;font-size:22px}.kpi{border:1px solid var(--line);border-radius:8px;padding:10px}
+canvas{width:100%;height:240px;display:block}
+.frames{display:grid;grid-template-columns:repeat(16,1fr);gap:3px}
+.frames div{aspect-ratio:1;border-radius:3px;border:1px solid var(--line);display:flex;align-items:center;justify-content:center;font-size:10px;color:#06101f}
+table{border-collapse:collapse;width:100%;font-size:12.5px}td,th{border-bottom:1px solid var(--line);padding:6px;text-align:right}td:first-child,th:first-child{text-align:left}
+.scroll{overflow-x:auto}.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:10px}
+</style></head><body>
+<header><h1>Memoria virtual: paginación bajo demanda, reemplazo y thrashing</h1>
+<div class="mu">Simulación de eventos discretos: procesos que compiten por CPU, marcos de RAM y disco de paginación.</div>
+<nav id="nav"></nav></header>
+<main>
+<section data-t="1. Modelo">
+ <div class="card"><h3>Flujo del proceso</h3><div class="mu">Llegada (Poisson) → cola de trabajos → admisión (N máx / conjunto de trabajo) → cola de listos → CPU (Round Robin) → ¿página en RAM? Sí: sigue ejecutando. No: fallo de página → elegir marco víctima (FIFO / LRU / Reloj) → cola del disco → vuelve a listos → fin: libera sus marcos.</div></div>
+ <div class="card"><div class="row"><h3 style="margin:0">Escenario</h3><select id="esc"></select><button class="go" id="correr">Ejecutar simulación</button></div>
+ <div class="grid" id="form"></div></div>
+</section>
+<section data-t="2. En vivo">
+ <div class="card"><div class="row"><button class="go" id="play">▶ Reproducir</button><button id="paso">Paso</button>
+ <label>Velocidad<input type="range" id="vel" min="1" max="200" value="10"></label><span id="reloj"></span></div>
+ <input type="range" id="pos" min="0" value="0" style="width:100%"></div>
+ <div class="card"><h3>Marcos de memoria física (número = proceso; borde blanco = página en tránsito desde disco)</h3><div class="frames" id="frames"></div></div>
+ <div class="card" id="estado"></div>
+</section>
+<section data-t="3. Resultados">
+ <div class="card"><div class="grid" id="kpis"></div></div>
+ <div class="card"><h3>Procesos activos (azul) y en cola de trabajos (naranja) en el tiempo</h3><canvas id="c1"></canvas></div>
+ <div class="card"><h3>Distribución del tiempo de respuesta (s)</h3><canvas id="c2"></canvas></div>
+</section>
+<section data-t="4. Comparación (N=30)">
+ <div class="card"><div class="row"><button class="go" id="comparar">Ejecutar 8 escenarios × 30 réplicas</button><span id="prog" class="mu">Semillas 42 a 71, IC 95 %.</span></div><div class="scroll"><table id="tabla"></table></div></div>
+ <div class="card"><h3>% de uso útil de CPU por escenario</h3><canvas id="c3" style="height:300px"></canvas></div>
+</section>
+<section data-t="5. Curva de thrashing">
+ <div class="card"><div class="row"><button class="go" id="barrer">Calcular curva</button><span class="mu" id="prog2">Carga saturada (λ = 40), 64 marcos, 30 réplicas por punto.</span></div>
+ <canvas id="c4" style="height:320px"></canvas><div class="mu">Azul: sin control de carga. Verde: con control por conjunto de trabajo. Eje X: N máx; eje Y: % de CPU útil.</div></div>
+</section>
+<section data-t="6. Algoritmos">
+ <div class="card"><h3>Reemplazo sobre una cadena de referencias</h3><div class="row"><input id="cadena" size="40" value="1 2 3 4 1 2 5 1 2 3 4 5"><button class="go" id="alg">Calcular</button></div><div class="scroll"><table id="talg"></table></div>
+ <div class="mu">Con la cadena por defecto, FIFO falla más con 4 marcos que con 3 (anomalía de Belady).</div></div>
+</section>
+</main>
+<script src="sim.js"></script>
+<script>
+const $=id=>document.getElementById(id), S=Sim;
+const secs=[...document.querySelectorAll('section')];
+function tab(i){secs.forEach((s,j)=>s.classList.toggle('on',i===j));[...$('nav').children].forEach((b,j)=>b.classList.toggle('on',i===j));if(typeof res!=='undefined'&&res)dibujar();}
+let res=null;
+secs.forEach((s,i)=>{const b=document.createElement('button');b.textContent=s.dataset.t;b.onclick=()=>tab(i);$('nav').append(b)});
+const CAMPOS=[['lambda','Llegadas λ (proc/s)'],['M','Marcos de RAM'],['Nmax','N máx (multiprogramación)'],['politica','Reemplazo'],['control','Control por conjunto de trabajo'],['disco','Disco: media (ms)'],['refsMedia','Referencias por proceso'],['tRef','CPU por referencia (ms)'],['quantum','Quantum (ms)'],['locMin','Localidad mín. (págs)'],['locMax','Localidad máx. (págs)'],['fase','Duración de fase (refs)'],['pFuera','P(fuera de localidad)'],['pEscr','P(escritura)'],['delta','Ventana Δ (refs)'],['sla','SLA (ms)'],['T','Horizonte (ms)'],['semilla','Semilla']];
+CAMPOS.forEach(([k,n])=>{const l=document.createElement('label');l.textContent=n;let e;
+ if(k==='politica'||k==='control'){e=document.createElement('select');(k==='politica'?['LRU','FIFO','CLOCK']:['No','Sí']).forEach(v=>e.add(new Option(v)));}
+ else{e=document.createElement('input');e.type='number';e.step='any';}
+ e.id='p_'+k;l.append(e);$('form').append(l)});
+function cargar(i){const c=Object.assign({semilla:42},S.BASE,S.ESCENARIOS[i][1]);CAMPOS.forEach(([k])=>$('p_'+k).value=k==='control'?(c[k]?'Sí':'No'):c[k]);}
+S.ESCENARIOS.forEach(([n],i)=>$('esc').add(new Option(n,i)));$('esc').onchange=e=>cargar(+e.target.value);cargar(0);
+function leer(){const c={};CAMPOS.forEach(([k])=>{const v=$('p_'+k).value;c[k]=k==='politica'?v:k==='control'?v==='Sí':+v});return c;}
+let tr=null,i=0,timer=null;
+function error(c){if(!(c.lambda>0&&c.lambda<=100&&c.M>=16&&c.Nmax>=1&&c.Nmax<c.M/2&&c.disco>0&&c.tRef>0&&c.quantum>=c.tRef&&c.locMin>=1&&c.locMax>=c.locMin&&c.locMax<=24&&c.T>0&&c.T<=120000&&c.refsMedia>0&&c.fase>0))return 'Parámetros fuera de rango (M ≥ 16, N máx < M/2, localidad ≤ 24, T ≤ 120000, λ ≤ 100).';}
+$('correr').onclick=()=>{const c=leer(),e=error(c);if(e)return alert(e);tr={cpu:[],estado:[],foto:[]};res=S.simular(c,c.semilla,tr);i=0;$('pos').max=tr.foto.length-1;pintar();kpis();tab(1);};
+const color=id=>`hsl(${(id*67)%360} 70% 65%)`;
+function pintar(){if(!tr)return;const s=tr.foto[i];$('pos').value=i;
+ $('reloj').textContent=`t = ${(s.t/1000).toFixed(3)} s · evento ${i+1} de ${tr.foto.length}`;
+ $('frames').innerHTML=s.f.map(v=>`<div style="background:${v?color(Math.abs(v)):'transparent'};${v<0?'border:2px solid #fff':''}">${v?Math.abs(v):''}</div>`).join('');
+ const l=a=>a.length?a.slice(0,14).map(x=>'P'+x).join(', ')+(a.length>14?` … (+${a.length-14})`:''):'—';
+ $('estado').innerHTML=`<div class="grid"><div class="kpi">CPU<b>${s.cpu?'P'+s.cpu:'ociosa'}</b></div><div class="kpi">Disco atendiendo<b>${s.es?'P'+s.es:'—'}</b><span class="mu">${s.nes} en cola</span></div><div class="kpi">Procesos activos<b>${s.act}</b></div><div class="kpi">Fallos de página<b>${s.fallos}</b></div><div class="kpi">Terminados<b>${s.term}</b></div></div><p>Listos: ${l(s.listos)}<br>Cola de trabajos: ${l(s.cola)}<br>Suspendidos: ${l(s.susp)}</p>`;}
+$('pos').oninput=e=>{i=+e.target.value;pintar()};
+$('paso').onclick=()=>{if(tr&&i<tr.foto.length-1){i++;pintar()}};
+$('play').onclick=()=>{if(timer){clearInterval(timer);timer=null;$('play').textContent='▶ Reproducir';return}if(!tr)return;$('play').textContent='❚❚ Pausa';timer=setInterval(()=>{i=Math.min(tr.foto.length-1,i+Math.ceil(+$('vel').value/10));pintar();if(i===tr.foto.length-1)$('play').onclick()},100)};
+function kpis(){const k=[['Throughput',res.X.toFixed(2)+' proc/s'],['CPU útil',res.cpu.toFixed(1)+' %'],['Uso del disco',res.uDisco.toFixed(1)+' %'],['Tasa de fallos',res.tasaFallos.toFixed(2)+' %'],['Respuesta W',res.W.toFixed(2)+' s'],['W p95',res.W95.toFixed(2)+' s'],['Espera Wq',res.Wq.toFixed(2)+' s'],['L (en el sistema)',res.L.toFixed(2)],['Lq (cola de trabajos)',res.Lq.toFixed(2)],['Dentro de SLA',res.sla.toFixed(1)+' %'],['Suspensiones',res.suspensiones],['Completados',`${res.completados} / ${res.llegadas}`]];
+ $('kpis').innerHTML=k.map(([a,b])=>`<div class="kpi">${a}<b>${b}</b></div>`).join('');}
+function lienzo(id){const c=$(id),w=c.clientWidth,h=c.clientHeight;if(!w)return null;c.width=w*2;c.height=h*2;const g=c.getContext('2d');g.scale(2,2);g.font='11px system-ui';g.fillStyle='#98a4bd';return{g,w,h}}
+function ejes(g,w,h,max){g.strokeStyle='#2a344a';g.fillStyle='#98a4bd';for(let k=0;k<=4;k++){const y=h-24-(h-40)*k/4;g.beginPath();g.moveTo(40,y);g.lineTo(w-8,y);g.stroke();g.fillText((max*k/4).toFixed(max<10?1:0),4,y+4)}}
+function lineas(id,series,xmax,ymax){const l=lienzo(id);if(!l)return;const{g,w,h}=l;ejes(g,w,h,ymax);for(let k=0;k<=5;k++)g.fillText((xmax*k/5).toFixed(0),40+(w-60)*k/5,h-6);
+ series.forEach(([pts,col])=>{g.strokeStyle=col;g.lineWidth=1.6;g.beginPath();pts.forEach(([x,y],j)=>{const px=40+(w-60)*x/xmax,py=h-24-(h-40)*y/ymax;j?g.lineTo(px,py):g.moveTo(px,py)});g.stroke()})}
+function dibujar(){const paso=Math.max(1,Math.floor(tr.foto.length/900)),f=tr.foto.filter((_,j)=>j%paso===0);
+ const ymax=Math.max(4,...f.map(s=>Math.max(s.act,s.cola.length)));
+ lineas('c1',[[f.map(s=>[s.t/1000,s.act]),'#4ea1ff'],[f.map(s=>[s.t/1000,s.cola.length]),'#ffb454']],res&&leer().T/1000,ymax);
+ const l=lienzo('c2');if(!l||!res._W.length)return;const{g,w,h}=l,mx=res._W.at(-1)||1,bins=Array(30).fill(0);res._W.forEach(x=>bins[Math.min(29,Math.floor(30*x/mx))]++);const top=Math.max(...bins);ejes(g,w,h,top);
+ bins.forEach((v,j)=>{g.fillStyle='#4ea1ff';g.fillRect(40+(w-60)*j/30,h-24-(h-40)*v/top,(w-60)/30-2,(h-40)*v/top)});g.fillStyle='#98a4bd';for(let k=0;k<=5;k++)g.fillText((mx*k/5).toFixed(2),40+(w-70)*k/5,h-6);}
+let comp=null;
+function barras(){const l=lienzo('c3');if(!l||!comp)return;const{g,w,h}=l,bh=(h-10)/comp.length;comp.forEach(([n,r],j)=>{const x0=200,esc=(w-x0-60)/100,y=5+j*bh;g.fillStyle='#e8edf7';g.fillText(n,4,y+bh/2+3);g.fillStyle=j===6?'#ff6b6b':'#4ea1ff';g.fillRect(x0,y+4,r.cpu.m*esc,bh-8);g.strokeStyle='#fff';g.beginPath();g.moveTo(x0+(r.cpu.m-r.cpu.h)*esc,y+bh/2);g.lineTo(x0+(r.cpu.m+r.cpu.h)*esc,y+bh/2);g.stroke();g.fillStyle='#e8edf7';g.fillText(r.cpu.m.toFixed(1),x0+r.cpu.m*esc+10,y+bh/2+3)})}
+$('comparar').onclick=()=>{comp=[];const cols=[['X','Throughput (p/s)'],['cpu','CPU %'],['uDisco','Disco %'],['tasaFallos','Fallos %'],['W','W (s)'],['Wq','Wq (s)'],['L','L'],['sla','SLA %']];
+ const paso=j=>{if(j===S.ESCENARIOS.length){$('prog').textContent='Listo: 8 escenarios × 30 réplicas.';$('comparar').disabled=false;return}
+  comp.push([S.ESCENARIOS[j][0],S.replicas(S.ESCENARIOS[j][1])]);
+  $('tabla').innerHTML='<tr><th>Escenario</th>'+cols.map(c=>`<th>${c[1]}</th>`).join('')+'</tr>'+comp.map(([n,r])=>`<tr><td>${n}</td>`+cols.map(([k])=>`<td>${r[k].m.toFixed(2)}<br><span class="mu">±${r[k].h.toFixed(2)}</span></td>`).join('')+'</tr>').join('');
+  barras();$('prog').textContent=`Escenario ${j+1} de 8…`;setTimeout(()=>paso(j+1),30)};
+ $('comparar').disabled=true;$('prog').textContent='Calculando…';setTimeout(()=>paso(0),30)};
+const NS=[1,2,3,4,5,6,8,10,12,14];let curva=[[],[]];
+const dibCurva=()=>lineas('c4',[[curva[0],'#4ea1ff'],[curva[1],'#4fd1a5']],15,100);
+$('barrer').onclick=()=>{curva=[[],[]];$('barrer').disabled=true;const paso=j=>{if(j===NS.length*2){$('barrer').disabled=false;$('prog2').textContent='Curva completa.';return}const c=j<NS.length?0:1,N=NS[j%NS.length];curva[c].push([N,S.replicas({lambda:40,Nmax:N,control:!!c}).cpu.m]);dibCurva();$('prog2').textContent=`Punto ${j+1} de ${NS.length*2}…`;setTimeout(()=>paso(j+1),30)};setTimeout(()=>paso(0),30)};
+$('alg').onclick=()=>{const c=$('cadena').value.trim().split(/[\s,]+/).map(Number).slice(0,500);let h='<tr><th>Marcos</th><th>FIFO</th><th>LRU</th><th>Reloj</th><th>Óptimo</th></tr>';for(let n=1;n<=7;n++)h+=`<tr><td>${n}</td>`+['FIFO','LRU','CLOCK','OPT'].map(p=>`<td>${S.contarFallos(c,n,p)}</td>`).join('')+'</tr>';$('talg').innerHTML=h};
+$('alg').onclick();
+const ver=[...$('nav').children];ver.forEach((b,j)=>b.addEventListener('click',()=>{if(j===3)barras();if(j===4)dibCurva()}));
+tab(0);
+</script></body></html>
